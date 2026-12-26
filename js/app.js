@@ -12,6 +12,8 @@ import {
 } from './lessons.js';
 import { icon } from './icons.js';
 import { createDiagram } from './diagram.js';
+import { caseSearchEntries, caseSectionIds } from './case.js';
+import { mountCase } from './case-page.js';
 
 // ── Constants + storage keys ────────────────────────────────────────────────
 const STORAGE_KEYS = {
@@ -150,6 +152,7 @@ const state = {
   currentLessonId: null,
   currentStep: 0,
   diagram: null,
+  casePage: null,
   els: null,
   autoplay: { playing: false, timer: null },
   drawerOpen: false,
@@ -286,8 +289,14 @@ function resolveRoute() {
   }
 
   if (segments[0] === 'case') {
-    if (segments.length === 2 && segments[1] === caseStudy.id) return { name: 'case' };
-    return { name: 'notfound', path: rawHash };
+    if (segments.length < 2 || segments.length > 3 || segments[1] !== caseStudy.id) {
+      return { name: 'notfound', path: rawHash };
+    }
+    const section = segments.length === 3 ? segments[2] : null;
+    if (section !== null && !caseSectionIds.includes(section)) {
+      return { name: 'notfound', path: rawHash };
+    }
+    return { name: 'case', section };
   }
 
   return { name: 'notfound', path: rawHash };
@@ -346,16 +355,30 @@ function handleRouteChange() {
     return;
   }
 
-  // Case and not-found pages have no lesson player.
+  // Case page: mounted once, then section links only scroll and update the TOC.
+  if (route.name === 'case') {
+    if (state.drawerOpen) closeDrawer({ restoreFocus: false });
+    if (previous.name === 'case' && state.casePage) {
+      state.casePage.goToSection(route.section);
+      document.title = 'Hospital booking case · Scale Studio';
+      return;
+    }
+    disposeLesson();
+    disposeCase();
+    state.casePage = mountCase(ui.app, {
+      section: route.section,
+      reducedMotion: prefersReducedMotion,
+    });
+    document.title = 'Hospital booking case · Scale Studio';
+    return;
+  }
+
+  // Not-found page has no lesson player or case page.
   if (state.drawerOpen) closeDrawer({ restoreFocus: false });
   disposeLesson();
-  if (route.name === 'case') {
-    renderCase();
-    document.title = 'Hospital booking case · Scale Studio';
-  } else {
-    renderNotFound(route);
-    document.title = 'Page not found · Scale Studio';
-  }
+  disposeCase();
+  renderNotFound(route);
+  document.title = 'Page not found · Scale Studio';
   scrollToTop();
 }
 
@@ -433,7 +456,7 @@ function sidebarTemplate() {
           <span class="case-teaser-copy">
             <span class="eyebrow eyebrow-tight">Interview case</span>
             <span class="case-teaser-title">Hospital booking platform</span>
-            <span class="case-teaser-meta">Schema, scaling and trade-offs · next phase</span>
+            <span class="case-teaser-meta">Schema, scaling and trade-offs · 45–60 min</span>
           </span>
         </a>
       </div>
@@ -674,6 +697,7 @@ function collectLessonEls() {
 
 function mountCourse(lessonId, stepIndex) {
   disposeLesson();
+  disposeCase();
   const lesson = lessonById.get(lessonId);
   if (!lesson) return;
   const safeStep = clamp(stepIndex, 0, lesson.steps.length - 1);
@@ -717,6 +741,13 @@ function disposeLesson() {
   state.stageHintDismissed = false;
   state.stageProgrammaticScroll = false;
   document.body.classList.remove('no-scroll', 'fullscreen-open');
+}
+
+function disposeCase() {
+  if (state.casePage) {
+    state.casePage.destroy();
+    state.casePage = null;
+  }
 }
 
 // ── Stage paging on narrow screens ───────────────────────────────────────────
@@ -1166,11 +1197,20 @@ function buildSearchIndex() {
     });
   });
 
-  // Normalise lesson entries to a distinct type while keeping one flat list.
+  // Interview case entries: one for the case home and one per section.
+  caseSearchEntries().forEach((entry, caseIndex) => {
+    index.push({
+      ...entry,
+      order: 1000 + caseIndex,
+      stepIndex: 0,
+    });
+  });
+
+  // Normalise entries to distinct types while keeping one flat list.
   return index.map((item) => ({
     ...item,
-    type: item.badge === 'Lesson' ? 'lesson' : 'step',
-    typeRank: item.badge === 'Lesson' ? 0 : 1,
+    type: item.badge === 'Lesson' ? 'lesson' : item.badge === 'Case' ? 'case' : 'step',
+    typeRank: item.badge === 'Lesson' ? 0 : item.badge === 'Case' ? 2 : 1,
   }));
 }
 
@@ -1224,6 +1264,7 @@ function runSearch(rawQuery) {
   const groups = [
     { key: 'lesson', label: 'Lessons', items: scored.filter((item) => item.type === 'lesson').slice(0, 5) },
     { key: 'step', label: 'Steps', items: scored.filter((item) => item.type === 'step').slice(0, 12) },
+    { key: 'case', label: 'Interview case', items: scored.filter((item) => item.type === 'case').slice(0, 8) },
   ].filter((group) => group.items.length);
 
   // Put the strongest group first so Enter opens the best match, then keep types grouped.
@@ -1314,7 +1355,7 @@ function renderSearchResults(rawQuery = '') {
     const heading = document.createElement('h3');
     heading.textContent = 'No matches';
     const body = document.createElement('p');
-    body.textContent = `Nothing in the eight lessons matched “${rawQuery.trim()}”. Try a term like outbox, stampede, quorum or shard key.`;
+    body.textContent = `Nothing in the eight lessons or the interview case matched “${rawQuery.trim()}”. Try a term like outbox, stampede, quorum, shard key or double-booking.`;
     empty.append(mark, heading, body);
     ui.searchResults.append(empty);
     ui.searchCount.textContent = 'No results';
@@ -1346,13 +1387,15 @@ function renderSearchResults(rawQuery = '') {
   }
 
   if (rawQuery.trim() === '') {
-    ui.searchCount.textContent = `${lessons.length} lessons to explore`;
+    ui.searchCount.textContent = `${lessons.length} lessons and an interview case to explore`;
   } else {
     const lessonHits = flat.filter((item) => item.type === 'lesson').length;
-    const stepHits = flat.length - lessonHits;
+    const stepHits = flat.filter((item) => item.type === 'step').length;
+    const caseHits = flat.filter((item) => item.type === 'case').length;
     const parts = [];
     if (lessonHits) parts.push(plural(lessonHits, 'lesson'));
     if (stepHits) parts.push(plural(stepHits, 'step'));
+    if (caseHits) parts.push(plural(caseHits, 'case'));
     ui.searchCount.textContent = `${flat.length} ${flat.length === 1 ? 'result' : 'results'} · ${parts.join(' · ')}`;
   }
   setSearchActive(0, { scroll: false });
@@ -1393,40 +1436,7 @@ function closeSearch({ restoreFocus = true } = {}) {
   state.searchReturnFocus = null;
 }
 
-// ── Standalone pages (case placeholder + not found) ─────────────────────────
-function renderCase() {
-  ui.app.innerHTML = `
-    <main class="main standalone-main" id="main" tabindex="-1">
-      <div class="standalone-wrap case-wrap">
-        <header class="case-hero">
-          <p class="eyebrow">${escapeHtml(caseStudy.eyebrow)}</p>
-          <h1 class="case-title">${escapeHtml(caseStudy.title)}</h1>
-          <p class="case-lede">A multi-tenant appointment system for hospitals and clinics: build it up from one table, then keep it correct while it grows.</p>
-        </header>
-
-        <div class="case-layout">
-          <article class="card case-card">
-            <span class="pill pill-accent">Next phase</span>
-            <h2>This case opens in the next build</h2>
-            <p>The eight lessons already give you the ladder. The case will put one product through it: a schema for hospitals, doctors, schedules and appointments; indexes for the booking query; the read and write path as load grows; and a trade-off card for each decision.</p>
-            <p class="case-small">The case is not part of search or progress yet.</p>
-            <a class="btn btn-primary" href="#/">${icon('arrowLeft')}<span>Back to the course</span></a>
-          </article>
-
-          <aside class="card case-plan-card" aria-labelledby="casePlanTitle">
-            <h2 id="casePlanTitle">What it will cover</h2>
-            <ol class="case-plan">
-              <li><span class="case-plan-num">01</span><div><strong>Schema</strong><span>Tenants, doctors, schedules, slots and bookings under real constraints.</span></div></li>
-              <li><span class="case-plan-num">02</span><div><strong>Query path</strong><span>The booking lookup, composite indexes and the N+1 traps around it.</span></div></li>
-              <li><span class="case-plan-num">03</span><div><strong>Scale</strong><span>Caching, replicas, async reminders and where sharding starts to pay.</span></div></li>
-              <li><span class="case-plan-num">04</span><div><strong>Trade-offs</strong><span>Short answers to “what breaks next?” with the cost named.</span></div></li>
-            </ol>
-          </aside>
-        </div>
-      </div>
-    </main>`;
-}
-
+// ── Not-found page ──────────────────────────────────────────────────────────
 function renderNotFound(route) {
   const rawPath = route.path ? String(route.path) : '#/';
   ui.app.innerHTML = `
