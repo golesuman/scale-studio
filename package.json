@@ -1,0 +1,12 @@
+{
+  "name": "scale-studio-system-design-course",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Scale Studio — a local, static, interactive system design course.",
+  "scripts": {
+    "start": "python3 -m http.server 8080",
+    "validate": "node tests/validate-data.mjs",
+    "test": "node tests/validate-data.mjs && python3 tests/smoke.py"
+  }
+}
